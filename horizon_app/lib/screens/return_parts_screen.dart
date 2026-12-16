@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:pocketbase/pocketbase.dart';
 import 'package:image_picker/image_picker.dart';
 import '../photo.dart';
-import '../services/pocketbase_service.dart';
+import '../services/horizon_service.dart';
 import '../theme.dart';
+import '../widgets/quantity_stepper.dart';
 
 /// Everything the signed-in member currently has out (their check-outs minus returns),
 /// returned in one batch: all lines go back together, or none do.
-/// The server re-checks each line against the member's own ledger (pb_hooks/inventory.pb.js).
+/// The server re-checks each line against the member's own ledger.
 class ReturnPartsScreen extends StatefulWidget {
   const ReturnPartsScreen({super.key});
 
@@ -16,22 +16,19 @@ class ReturnPartsScreen extends StatefulWidget {
 }
 
 class _Held {
-  final RecordModel item;
+  final HorizonRecord item;
   final int out; // how many this member has out
   int qty; // how many they're returning now (good + damaged)
-  final String
-  id; // record id for the good-return line, so a resend can't double up
-  final String damagedId; // record id for the damaged-return line
   int damaged = 0; // of [qty], how many came back broken
   bool reportingDamage = false;
   final note = TextEditingController();
   XFile? photo;
-  _Held(this.item, this.out, this.qty, this.id, this.damagedId);
+  _Held(this.item, this.out, this.qty);
 }
 
 class _ReturnPartsScreenState extends State<ReturnPartsScreen> {
-  final _pb = PocketBaseService();
-  final _batchTag = PocketBaseService.newId();
+  final _horizon = HorizonService();
+  final _batchTag = HorizonService.newId();
   List<_Held> _held = [];
   bool _loading = true;
   String? _error;
@@ -43,51 +40,23 @@ class _ReturnPartsScreenState extends State<ReturnPartsScreen> {
   }
 
   Future<void> _load() async {
-    final me = _pb.currentUser?.id;
+    final me = _horizon.currentUser?.id;
     if (me == null) return;
     try {
-      final logs = await _pb.client
-          .collection('inventory_logs')
-          .getFullList(
-            filter: _pb.client.filter(
-              'user = {:me} && (action = "Checked Out" || action = "Returned" || action = "Returned Damaged")',
-              {'me': me},
-            ),
-            sort: 'created',
-            expand: 'item',
-            fields:
-                'item,action,quantity,expand.item.id,expand.item.name,'
-                'expand.item.category,expand.item.department',
-          );
-
-      final out = holdings(logs);
-      final items = <String, RecordModel>{
-        for (final l in logs)
-          if (l.get<RecordModel?>('expand.item') != null) l.getStringValue('item'): l.get<RecordModel>('expand.item'),
-      };
-      out.removeWhere((id, _) => !items.containsKey(id)); // part was deleted since
-
+      final out = await _horizon.currentHoldings();
       final previous = {for (final h in _held) h.item.id: h};
-      final held =
-          [
-            for (final e in out.entries)
-              if (e.value > 0)
-                _carry(
-                  previous[e.key],
-                  _Held(
-                    items[e.key]!,
-                    e.value,
-                    // keep the member's chosen amount across refreshes; default to returning everything
-                    (previous[e.key]?.qty ?? e.value).clamp(0, e.value),
-                    previous[e.key]?.id ?? PocketBaseService.newId(),
-                    previous[e.key]?.damagedId ?? PocketBaseService.newId(),
-                  ),
-                ),
-          ]..sort(
-            (a, b) => a.item
-                .getStringValue('name')
-                .compareTo(b.item.getStringValue('name')),
-          );
+      final held = [
+        for (final e in out)
+          _carry(
+            previous[e.item.id],
+            _Held(
+              e.item,
+              e.quantity,
+              // keep the member's chosen amount across refreshes; default to returning everything
+              (previous[e.item.id]?.qty ?? e.quantity).clamp(0, e.quantity),
+            ),
+          ),
+      ];
 
       if (mounted) {
         setState(() {
@@ -120,79 +89,39 @@ class _ReturnPartsScreenState extends State<ReturnPartsScreen> {
   void _toast(String msg, {bool error = false}) => ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: error ? C.danger : null),
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: error ? C.dangerFill : null,
+      ),
     );
 
   Future<void> _submit() async {
-    final me = _pb.currentUser?.id;
-    if (me == null) return;
-
-    // Each part becomes up to two ledger lines: the good ones and the broken ones.
-    final batch = _pb.client.createBatch();
-    final names =
-        <String>[]; // which part each request is, to explain a rejection
-    for (final h in _held.where((h) => h.qty > 0)) {
-      final good = h.qty - h.damaged;
-      if (good > 0) {
-        batch
-            .collection('inventory_logs')
-            .create(
-              body: {
-                'id': h.id,
-                'item': h.item.id,
-                'user': me,
-                'quantity': good,
-                'action': 'Returned',
-                'batch': _batchTag,
-              },
-            );
-        names.add(h.item.getStringValue('name'));
-      }
-      if (h.damaged > 0) {
-        batch
-            .collection('inventory_logs')
-            .create(
-              body: {
-                'id': h.damagedId,
-                'item': h.item.id,
-                'user': me,
-                'quantity': h.damaged,
-                'action': 'Returned Damaged',
-                'batch': _batchTag,
-                if (h.note.text.trim().isNotEmpty) 'notes': h.note.text.trim(),
-              },
-              files: [if (h.photo != null) await photoPart(h.photo!)],
-            );
-        names.add('${h.item.getStringValue('name')} (damaged)');
+    final parts = _parts;
+    if (parts == 0) return;
+    final lines = <StockLine>[];
+    for (final part in _held.where((h) => h.qty > 0)) {
+      final good = part.qty - part.damaged;
+      if (good > 0) lines.add(StockLine(part.item.id, 'Returned', good));
+      if (part.damaged > 0) {
+        lines.add(
+          StockLine(
+            part.item.id,
+            'Returned Damaged',
+            part.damaged,
+            notes: part.note.text.trim(),
+            photo: part.photo,
+          ),
+        );
       }
     }
-    if (names.isEmpty) return;
-    final parts = _parts;
 
     try {
-      await batch.send();
+      await _horizon.applyStock(_batchTag, lines);
       _done(parts);
-    } on ClientException catch (e) {
-      final failed = (e.response['data'] as Map?)?['requests'] as Map?;
-      if (failed != null && failed.isNotEmpty) {
-        final index = int.tryParse(failed.keys.first.toString()) ?? -1;
-        final res = (failed.values.first as Map?)?['response'] as Map?;
-        if (((res?['data'] as Map?)?['id'] as Map?)?['code'] ==
-            'validation_not_unique') {
-          return _done(parts); // went through on an earlier attempt
-        }
-        if (index >= 0 && index < names.length) {
-          _toast(
-            'Nothing was returned. ${names[index]}: ${serverReason(res) ?? 'was rejected'}',
-            error: true,
-          );
-          _load();
-          return;
-        }
-      }
-      _toast(friendlyError(e), error: true);
     } catch (e) {
-      _toast(friendlyError(e), error: true);
+      if (!mounted) return;
+      _toast('Nothing was returned. ${friendlyError(e)}', error: true);
+      if (e is StockRejected) await _load();
     }
   }
 
@@ -204,19 +133,12 @@ class _ReturnPartsScreenState extends State<ReturnPartsScreen> {
   Widget _row(_Held h) {
     final dept = h.item.getStringValue('department');
     final category = h.item.getStringValue('category');
-    Widget btn(IconData icon, VoidCallback? onTap) => InkResponse(
-      onTap: onTap,
-      radius: 20,
-      child: Padding(
-        padding: const EdgeInsets.all(6),
-        child: Icon(icon, size: 18, color: onTap == null ? C.line : C.text),
-      ),
-    );
+    final name = h.item.getStringValue('name');
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: Corners.panel,
         side: BorderSide(
           color: h.damaged > 0 && h.qty > 0
               ? C.danger
@@ -266,40 +188,18 @@ class _ReturnPartsScreenState extends State<ReturnPartsScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(color: h.qty > 0 ? C.ok : C.line),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      btn(
-                        Icons.remove,
-                        h.qty > 0
-                            ? () => setState(() {
-                                h.qty--;
-                                if (h.damaged > h.qty) h.damaged = h.qty;
-                              })
-                            : null,
-                      ),
-                      SizedBox(
-                        width: 28,
-                        child: Text(
-                          '${h.qty}',
-                          textAlign: TextAlign.center,
-                          style: mono.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: h.qty > 0 ? C.text : C.muted,
-                          ),
-                        ),
-                      ),
-                      btn(
-                        Icons.add,
-                        h.qty < h.out ? () => setState(() => h.qty++) : null,
-                      ),
-                    ],
-                  ),
+                QuantityStepper(
+                  label: 'return quantity for $name',
+                  quantity: h.qty,
+                  onDecrease: h.qty > 0
+                      ? () => setState(() {
+                          h.qty--;
+                          if (h.damaged > h.qty) h.damaged = h.qty;
+                        })
+                      : null,
+                  onIncrease: h.qty < h.out
+                      ? () => setState(() => h.qty++)
+                      : null,
                 ),
               ],
             ),
@@ -337,29 +237,16 @@ class _ReturnPartsScreenState extends State<ReturnPartsScreen> {
                       ),
                     ),
                   ),
-                  btn(
-                    Icons.remove,
-                    h.damaged > 0
+                  QuantityStepper(
+                    label: 'damaged quantity for $name',
+                    quantity: h.damaged,
+                    onDecrease: h.damaged > 0
                         ? () => setState(() {
                             h.damaged--;
                             if (h.damaged == 0) h.reportingDamage = false;
                           })
                         : null,
-                  ),
-                  SizedBox(
-                    width: 28,
-                    child: Text(
-                      '${h.damaged}',
-                      textAlign: TextAlign.center,
-                      style: mono.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: C.danger,
-                      ),
-                    ),
-                  ),
-                  btn(
-                    Icons.add,
-                    h.damaged < h.qty
+                    onIncrease: h.damaged < h.qty
                         ? () => setState(() => h.damaged++)
                         : null,
                   ),
@@ -369,7 +256,7 @@ class _ReturnPartsScreenState extends State<ReturnPartsScreen> {
               TextField(
                 controller: h.note,
                 decoration: const InputDecoration(
-                  hintText: 'What happened? (optional)',
+                  labelText: 'Damage notes (optional)',
                   isDense: true,
                 ),
               ),
@@ -464,10 +351,7 @@ class _ReturnPartsScreenState extends State<ReturnPartsScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                   child: SubmitButton(
                     onPressed: _units == 0 ? null : _submit,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: C.ok,
-                      foregroundColor: C.p.onAccent,
-                    ),
+                    style: filledButtonStyle(C.ok, C.p.onAccent),
                     child: Text(
                       _units == 0
                           ? 'Choose what to return'

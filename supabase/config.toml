@@ -1,0 +1,5 @@
+[functions.attendee-terminal]
+verify_jwt = false
+
+[functions.add-team-member]
+verify_jwt = false

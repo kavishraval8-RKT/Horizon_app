@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import '../theme.dart';
-import '../services/pocketbase_service.dart';
+import '../services/horizon_service.dart';
 import 'inventory_list_screen.dart';
 
 class CategoryScreen extends StatefulWidget {
@@ -16,7 +16,7 @@ class CategoryScreen extends StatefulWidget {
 }
 
 class _CategoryScreenState extends State<CategoryScreen> {
-  final _pbService = PocketBaseService();
+  final _horizon = HorizonService();
   List<String> _categories = [];
   bool _isLoading = true;
 
@@ -33,9 +33,10 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
     try {
       // Fetch all items for this department
-      final records = await _pbService.client.collection('inventory').getFullList(
-            filter: _pbService.client.filter('department = {:d}', {'d': widget.department}),
-          );
+      final records = await _horizon.rows('inventory',
+        equals: {'department': widget.department, 'archived': false},
+        order: 'category',
+      );
 
       // Extract unique categories
       final Set<String> categorySet = {};
@@ -62,7 +63,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Couldn\'t load categories. ${friendlyError(e)}'),
-            backgroundColor: C.danger,
+            backgroundColor: C.dangerFill,
           ),
         );
       }
@@ -71,7 +72,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
   void _showAddItemToNewCategoryDialog() {
     final categoryController = TextEditingController();
-    final submitId = PocketBaseService.newId(); // one record per form, even if submitted twice
+    final submitId = HorizonService.newId(); // one record per form, even if submitted twice
     final nameController = TextEditingController();
     final quantityController = TextEditingController();
 
@@ -150,14 +151,13 @@ class _CategoryScreenState extends State<CategoryScreen> {
                 }
 
                 try {
-                  await PocketBaseService.createOnce(_pbService.client.collection('inventory'), submitId, {
+                  await _horizon.create('inventory', {
                       'name': nameController.text.trim(),
                       'department': widget.department,
                       'category': categoryController.text.trim(),
                       'total_quantity': quantity,
                       'available_quantity': quantity,
-                    },
-                  );
+                    }, id: submitId);
 
                   if (context.mounted) {
                     Navigator.pop(context);
@@ -174,7 +174,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text('Failed to add item: ${e.toString()}'),
-                        backgroundColor: C.danger,
+                        backgroundColor: C.dangerFill,
                       ),
                     );
                   }
@@ -190,7 +190,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isAdmin = _pbService.isAdmin;
+    final isAdmin = _horizon.isAdmin;
 
     return Scaffold(
       appBar: AppBar(
@@ -235,7 +235,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
   Widget _buildCategoryCard(String category) {
     return Card(
-      child: InkWell(
+      child: FocusInkWell(
         onTap: () => Navigator.push(
           context,
           MaterialPageRoute(

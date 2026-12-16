@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
 import '../photo.dart';
 import '../theme.dart';
-import 'package:pocketbase/pocketbase.dart';
 import 'package:image_picker/image_picker.dart';
-import '../services/pocketbase_service.dart';
+import '../services/horizon_service.dart';
 
 class InventoryListScreen extends StatefulWidget {
   final String department;
   final String category;
-  
+
   const InventoryListScreen({
     super.key,
     required this.department,
@@ -20,8 +19,8 @@ class InventoryListScreen extends StatefulWidget {
 }
 
 class _InventoryListScreenState extends State<InventoryListScreen> {
-  final _pbService = PocketBaseService();
-  List<RecordModel> _inventoryItems = [];
+  final _horizon = HorizonService();
+  List<HorizonRecord> _inventoryItems = [];
   bool _isLoading = true;
 
   @override
@@ -37,14 +36,16 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
 
     try {
       // 'Uncategorized' is shown for items with an empty category
-      final records = await _pbService.client.collection('inventory').getFullList(
-            filter: _pbService.client.filter('department = {:d} && category = {:c}', {
-              'd': widget.department,
-              'c': widget.category == 'Uncategorized' ? '' : widget.category,
-            }),
-            sort: 'name',
-          );
-      
+      final records = await _horizon.rows(
+        'inventory',
+        equals: {
+          'department': widget.department,
+          'category': widget.category == 'Uncategorized' ? '' : widget.category,
+          'archived': false,
+        },
+        order: 'name',
+      );
+
       if (mounted) {
         setState(() {
           _inventoryItems = records;
@@ -59,7 +60,7 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Couldn\'t load inventory. ${friendlyError(e)}'),
-            backgroundColor: C.danger,
+            backgroundColor: C.dangerFill,
           ),
         );
       }
@@ -67,35 +68,37 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
   }
 
   /// How many of [item] the signed-in user has out: their check-outs minus their returns.
-  Future<int> _heldByMe(RecordModel item) async {
-    final me = _pbService.currentUser?.id;
+  Future<int> _heldByMe(HorizonRecord item) async {
+    final me = _horizon.currentUser?.id;
     if (me == null) return 0;
     try {
-      final logs = await _pbService.client.collection('inventory_logs').getFullList(
-            filter: _pbService.client.filter(
-              'user = {:me} && item = {:item} && '
-              '(action = "Checked Out" || action = "Returned" || action = "Returned Damaged")',
-              {'me': me, 'item': item.id},
-            ),
-            fields: 'item,action,quantity',
-            sort: 'created',
-          );
+      final logs = await _horizon.rows(
+        'inventory_logs',
+        equals: {'user': me, 'item': item.id},
+        select: 'id,item,action,quantity,created',
+        order: 'created',
+      );
       return holdings(logs)[item.id] ?? 0;
     } catch (_) {
       return 0; // can't tell: hide Return rather than offer one the server would refuse
     }
   }
 
-  Future<void> _showActionBottomSheet(RecordModel item) async {
+  Future<void> _showActionBottomSheet(HorizonRecord item) async {
     final held = await _heldByMe(item);
     if (!mounted) return;
-    final isAdmin = _pbService.isAdmin;
+    final isAdmin = _horizon.isAdmin;
     final quantityController = TextEditingController();
     final notesController = TextEditingController();
     String? selectedAction;
     XFile? selectedImage;
-    String? busy; // the action being submitted; all buttons lock until the server answers
-    final ids = <String, String>{}; // one record id per action, reused if it's resubmitted
+    String?
+    busy; // the action being submitted; all buttons lock until the server answers
+    final ids =
+        <
+          String,
+          String
+        >{}; // one record id per action, reused if it's resubmitted
 
     showModalBottomSheet(
       context: context,
@@ -114,16 +117,20 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                 quantityController.text,
                 notes: notesController.text,
                 photo: selectedImage,
-                id: ids.putIfAbsent(action, PocketBaseService.newId),
+                id: ids.putIfAbsent(action, HorizonService.newId),
               );
               // On success the sheet has closed; on failure unlock so they can fix and retry
               if (context.mounted) setModalState(() => busy = null);
             }
 
             Widget label(String action, String text) => busy == action
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
                 : Text(text);
-            
+
             return Padding(
               padding: EdgeInsets.only(
                 bottom: MediaQuery.of(context).viewInsets.bottom,
@@ -147,10 +154,7 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                     Text(
                       'Available: ${item.data['available_quantity']} / ${item.data['total_quantity']}'
                       '${held > 0 ? '  ·  You have $held' : ''}',
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: C.muted,
-                      ),
+                      style: TextStyle(fontSize: 14, color: C.muted),
                     ),
                     const SizedBox(height: 16),
                     TextField(
@@ -176,7 +180,8 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                       PhotoField(
                         photo: selectedImage,
                         label: 'Add photo of the damage (optional)',
-                        onChanged: (p) => setModalState(() => selectedImage = p),
+                        onChanged: (p) =>
+                            setModalState(() => selectedImage = p),
                       ),
                     ],
                     const SizedBox(height: 16),
@@ -184,7 +189,9 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                       children: [
                         Expanded(
                           child: ElevatedButton(
-                            onPressed: busy != null ? null : () => submit('Checked Out'),
+                            onPressed: busy != null
+                                ? null
+                                : () => submit('Checked Out'),
                             child: label('Checked Out', 'Check Out'),
                           ),
                         ),
@@ -192,11 +199,15 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: OutlinedButton(
-                              onPressed: busy != null ? null : () => submit('Returned'),
+                              onPressed: busy != null
+                                  ? null
+                                  : () => submit('Returned'),
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: C.ok,
                                 side: BorderSide(color: C.ok),
-                                padding: const EdgeInsets.symmetric(vertical: 14),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 14,
+                                ),
                               ),
                               child: label('Returned', 'Return ($held)'),
                             ),
@@ -210,7 +221,9 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                                 ? null
                                 : () {
                                     if (!showNotesAndPhoto) {
-                                      setModalState(() => selectedAction = 'Report Damaged');
+                                      setModalState(
+                                        () => selectedAction = 'Report Damaged',
+                                      );
                                       return;
                                     }
                                     submit('Damaged');
@@ -220,7 +233,10 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                               side: BorderSide(color: C.danger),
                               padding: const EdgeInsets.symmetric(vertical: 14),
                             ),
-                            child: label('Damaged', showNotesAndPhoto ? 'Submit' : 'Damaged'),
+                            child: label(
+                              'Damaged',
+                              showNotesAndPhoto ? 'Submit' : 'Damaged',
+                            ),
                           ),
                         ),
                       ],
@@ -228,10 +244,14 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                     if (isAdmin) ...[
                       const SizedBox(height: 8),
                       OutlinedButton.icon(
-                        onPressed: busy != null ? null : () => submit('Restocked'),
+                        onPressed: busy != null
+                            ? null
+                            : () => submit('Restocked'),
                         icon: const Icon(Icons.add_box_outlined, size: 18),
                         label: label('Restocked', 'Restock'),
-                        style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
                       ),
                     ],
                     const SizedBox(height: 16),
@@ -246,7 +266,7 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
   }
 
   Future<void> _handleAction(
-    RecordModel item,
+    HorizonRecord item,
     String action,
     String quantityText, {
     String? notes,
@@ -258,44 +278,26 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
     if (quantity == null || quantity <= 0) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please enter a valid quantity'),
-          ),
+          const SnackBar(content: Text('Please enter a valid quantity')),
         );
       }
       return;
     }
 
     try {
-      final currentUserId = _pbService.currentUser?.id;
-      if (currentUserId == null) {
-        throw Exception('User not authenticated');
-      }
-
-      // The server (backend/pb_hooks) validates the quantity and updates
-      // available_quantity in the same transaction as this log entry.
-      await _pbService.client.collection('inventory_logs').create(
-        body: {
-          'id': ?id,
-          'item': item.id,
-          'user': currentUserId,
-          'quantity': quantity,
-          'action': action,
-          if (notes != null && notes.isNotEmpty) 'notes': notes,
-        },
-        files: [if (photo != null) await photoPart(photo)],
-      );
+      await _horizon.applyStock(id ?? HorizonService.newId(), [
+        StockLine(item.id, action, quantity, notes: notes, photo: photo),
+      ]);
 
       _actionDone(action);
     } catch (e) {
-      if (PocketBaseService.isDuplicate(e)) return _actionDone(action);
       if (mounted) {
         // Show the server's reason (e.g. "Only 2 available.") rather than the raw exception
-        final reason = e is ClientException ? e.response['message'] ?? e : e;
+        final reason = friendlyError(e);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Failed: $reason'),
-            backgroundColor: C.danger,
+            backgroundColor: C.dangerFill,
           ),
         );
       }
@@ -305,13 +307,16 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
   void _actionDone(String action) {
     if (!mounted) return;
     Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$action recorded')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('$action recorded')));
     _fetchInventory();
   }
 
   void _showAddItemDialog() {
     final nameController = TextEditingController();
-    final submitId = PocketBaseService.newId(); // one record per form, even if submitted twice
+    final submitId =
+        HorizonService.newId(); // one record per form, even if submitted twice
     final quantityController = TextEditingController();
 
     showDialog(
@@ -369,14 +374,15 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                     }
 
                     try {
-                      await PocketBaseService.createOnce(_pbService.client.collection('inventory'), submitId, {
-                          'name': nameController.text.trim(),
-                          'department': widget.department,
-                          'category': widget.category == 'Uncategorized' ? '' : widget.category,
-                          'total_quantity': quantity,
-                          'available_quantity': quantity,
-                        },
-                      );
+                      await _horizon.create('inventory', {
+                        'name': nameController.text.trim(),
+                        'department': widget.department,
+                        'category': widget.category == 'Uncategorized'
+                            ? ''
+                            : widget.category,
+                        'total_quantity': quantity,
+                        'available_quantity': quantity,
+                      }, id: submitId);
 
                       if (context.mounted) {
                         Navigator.pop(context);
@@ -391,8 +397,10 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text('Failed to add item: ${e.toString()}'),
-                            backgroundColor: C.danger,
+                            content: Text(
+                              'Failed to add item: ${e.toString()}',
+                            ),
+                            backgroundColor: C.dangerFill,
                           ),
                         );
                       }
@@ -408,10 +416,13 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
     );
   }
 
-  void _showEditItemDialog(RecordModel item) {
-    final nameController = TextEditingController(text: item.getStringValue('name'));
-    final totalController =
-        TextEditingController(text: '${item.getIntValue('total_quantity')}');
+  void _showEditItemDialog(HorizonRecord item) {
+    final nameController = TextEditingController(
+      text: item.getStringValue('name'),
+    );
+    final totalController = TextEditingController(
+      text: '${item.getIntValue('total_quantity')}',
+    );
 
     showDialog(
       context: context,
@@ -422,14 +433,20 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
             if (context.mounted) Navigator.pop(context);
             if (mounted) {
               ScaffoldMessenger.of(this.context).showSnackBar(
-                SnackBar(content: Text(done), backgroundColor: C.ok),
+                SnackBar(
+                  content: Text(done, style: TextStyle(color: C.p.onAccent)),
+                  backgroundColor: C.ok,
+                ),
               );
               _fetchInventory();
             }
           } catch (e) {
             if (context.mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Failed: $e'), backgroundColor: C.danger),
+                SnackBar(
+                  content: Text(friendlyError(e)),
+                  backgroundColor: C.dangerFill,
+                ),
               );
             }
           }
@@ -442,16 +459,12 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
             children: [
               TextField(
                 controller: nameController,
-                decoration: const InputDecoration(
-                  labelText: 'Item Name',
-                ),
+                decoration: const InputDecoration(labelText: 'Item Name'),
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: totalController,
-                decoration: const InputDecoration(
-                  labelText: 'Total Quantity',
-                ),
+                decoration: const InputDecoration(labelText: 'Total Quantity'),
                 keyboardType: TextInputType.number,
               ),
             ],
@@ -463,8 +476,10 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                   context: context,
                   builder: (c) => AlertDialog(
                     title: const Text('Delete Item'),
-                    content: Text('Delete "${item.getStringValue('name')}"? '
-                        'Its ledger entries stay but lose the item link.'),
+                    content: Text(
+                      'Delete "${item.getStringValue('name')}"? '
+                      'Past ledger entries will still show this part.',
+                    ),
                     actions: [
                       TextButton(
                         onPressed: () => Navigator.pop(c, false),
@@ -472,7 +487,7 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                       ),
                       ElevatedButton(
                         onPressed: () => Navigator.pop(c, true),
-                        style: ElevatedButton.styleFrom(backgroundColor: C.danger),
+                        style: C.dangerButtonStyle,
                         child: const Text('Delete'),
                       ),
                     ],
@@ -480,7 +495,7 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
                 );
                 if (sure == true) {
                   await run(
-                    () => _pbService.client.collection('inventory').delete(item.id),
+                    () => _horizon.archiveInventory(item.id),
                     'Item deleted',
                   );
                 }
@@ -496,27 +511,16 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
               onPressed: () async {
                 final name = nameController.text.trim();
                 final newTotal = int.tryParse(totalController.text);
-                // Keep the checked-out count the same: shift available by the change in total.
-                final checkedOut = item.getIntValue('total_quantity') -
-                    item.getIntValue('available_quantity');
-                if (name.isEmpty || newTotal == null || newTotal < checkedOut) {
+                if (name.isEmpty || newTotal == null || newTotal < 0) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Enter a name and a total of at least $checkedOut '
-                          '(currently checked out or damaged)'),
+                    const SnackBar(
+                      content: Text('Enter a name and a non-negative total.'),
                     ),
                   );
                   return;
                 }
                 await run(
-                  () => _pbService.client.collection('inventory').update(
-                    item.id,
-                    body: {
-                      'name': name,
-                      'total_quantity': newTotal,
-                      'available_quantity': newTotal - checkedOut,
-                    },
-                  ),
+                  () => _horizon.editInventory(item.id, name, newTotal),
                   'Item updated',
                 );
               },
@@ -530,7 +534,7 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isAdmin = _pbService.isAdmin;
+    final isAdmin = _horizon.isAdmin;
 
     return Scaffold(
       appBar: AppBar(
@@ -544,60 +548,60 @@ class _InventoryListScreenState extends State<InventoryListScreen> {
         ],
       ),
       body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(),
-            )
+          ? const Center(child: CircularProgressIndicator())
           : _inventoryItems.isEmpty
-              ? Center(
-                  child: Text(
-                    'No inventory found',
-                    style: TextStyle(fontSize: 18, color: C.muted),
-                  ),
-                )
-              : RefreshIndicator(
-                  onRefresh: _fetchInventory,
-                  child: ListView.builder(
-                    padding: const EdgeInsets.all(16.0),
-                    itemCount: _inventoryItems.length,
-                    itemBuilder: (context, index) {
-                      final item = _inventoryItems[index];
-                      final name = item.data['name'] ?? 'Unknown';
-                      final availableQty = item.data['available_quantity'] ?? 0;
-                      final totalQty = item.data['total_quantity'] ?? 0;
+          ? Center(
+              child: Text(
+                'No inventory found',
+                style: TextStyle(fontSize: 18, color: C.muted),
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: _fetchInventory,
+              child: ListView.builder(
+                padding: const EdgeInsets.all(16.0),
+                itemCount: _inventoryItems.length,
+                itemBuilder: (context, index) {
+                  final item = _inventoryItems[index];
+                  final name = item.data['name'] ?? 'Unknown';
+                  final availableQty = item.data['available_quantity'] ?? 0;
+                  final totalQty = item.data['total_quantity'] ?? 0;
 
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: InkWell(
-                          onTap: () => _showActionBottomSheet(item),
-                          onLongPress: isAdmin ? () => _showEditItemDialog(item) : null,
-                          borderRadius: BorderRadius.circular(4),
-                          child: Padding(
-                            padding: const EdgeInsets.all(16.0),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    name,
-                                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-                                  ),
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    clipBehavior: Clip.antiAlias,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Semantics(
+                            button: true,
+                            child: ListTile(
+                              title: FocusOutline(child: Text(name)),
+                              subtitle: Text(
+                                '$availableQty of $totalQty available',
+                                style: TextStyle(
+                                  color: availableQty > 0 ? C.muted : C.danger,
                                 ),
-                                Text(
-                                  '$availableQty',
-                                  style: mono.copyWith(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.w600,
-                                    color: availableQty > 0 ? C.text : C.danger,
-                                  ),
-                                ),
-                                Text(' / $totalQty', style: mono.copyWith(color: C.muted)),
-                              ],
+                              ),
+                              onTap: () => _showActionBottomSheet(item),
+                              onLongPress: isAdmin
+                                  ? () => _showEditItemDialog(item)
+                                  : null,
                             ),
                           ),
                         ),
-                      );
-                    },
-                  ),
-                ),
+                        if (isAdmin)
+                          IconButton(
+                            tooltip: 'Edit $name',
+                            icon: const Icon(Icons.edit_outlined),
+                            onPressed: () => _showEditItemDialog(item),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
       floatingActionButton: isAdmin
           ? FloatingActionButton(
               onPressed: _showAddItemDialog,

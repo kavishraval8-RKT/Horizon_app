@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 import '../theme.dart';
-import 'package:pocketbase/pocketbase.dart';
 import 'package:intl/intl.dart';
-import '../services/pocketbase_service.dart';
+import '../services/horizon_service.dart';
 
 class ProgressScreen extends StatefulWidget {
   const ProgressScreen({super.key});
@@ -12,8 +11,8 @@ class ProgressScreen extends StatefulWidget {
 }
 
 class _ProgressScreenState extends State<ProgressScreen> {
-  final _pbService = PocketBaseService();
-  List<RecordModel> _reports = [];
+  final _horizon = HorizonService();
+  List<HorizonRecord> _reports = [];
   bool _isLoading = true;
   DateTime? selectedFilterDate;
   String? selectedFilterEmail;
@@ -24,27 +23,12 @@ class _ProgressScreenState extends State<ProgressScreen> {
     _fetchReports();
   }
 
-  String getUserDisplayName(RecordModel report) {
-    String displayName = "Unknown User";
-    try {
-      if (report.expand.containsKey('user_id') && report.expand['user_id']!.isNotEmpty) {
-        final userRecord = report.expand['user_id']![0];
-        
-        // 1. Prioritize email
-        displayName = userRecord.getStringValue('email');
-        
-        // 2. Fallbacks if email is hidden by PocketBase privacy
-        if (displayName.isEmpty) displayName = userRecord.getStringValue('username');
-        if (displayName.isEmpty) displayName = userRecord.getStringValue('name');
-        if (displayName.isEmpty) displayName = 'User ID: ${userRecord.id}';
-      }
-    } catch (e) {
-      // Use default 'Unknown User'
-    }
-    return displayName;
+  String getUserDisplayName(HorizonRecord record) {
+    final name = record.related('author')?.getStringValue('name') ?? '';
+    return name.isEmpty ? 'Team member' : name;
   }
 
-  List<RecordModel> get _filteredReports {
+  List<HorizonRecord> get _filteredReports {
     var filtered = _reports;
 
     // Filter by date if selected
@@ -88,13 +72,13 @@ class _ProgressScreenState extends State<ProgressScreen> {
     });
 
     try {
-      // The server's list rule returns only the member's own reports (admins see all)
-      final records = await _pbService.client
-          .collection('progress_reports')
-          .getFullList(
-            sort: '-created',
-            expand: 'user_id',
-          );
+      // The database returns only the member's own reports (admins see all)
+      final records = await _horizon.rows(
+        'progress_reports',
+        order: 'created',
+        ascending: false,
+        select: '*,author:profiles(id,name)',
+      );
 
       if (mounted) {
         setState(() {
@@ -110,7 +94,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Couldn\'t load reports. ${friendlyError(e)}'),
-            backgroundColor: C.danger,
+            backgroundColor: C.dangerFill,
           ),
         );
       }
@@ -118,117 +102,120 @@ class _ProgressScreenState extends State<ProgressScreen> {
   }
 
   void _showSubmitReportSheet() {
-    final tasksController = TextEditingController();
-    final submitId = PocketBaseService.newId(); // one record per form, even if submitted twice
-    final blockersController = TextEditingController();
+    final form = GlobalKey<FormState>();
+    final submitId = HorizonService.newId();
+    var tasks = '';
+    var blockers = '';
+    String? error;
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (BuildContext context) {
-        return Padding(
+      builder: (context) => StatefulBuilder(
+        builder: (context, setModalState) => Padding(
           padding: EdgeInsets.only(
-            bottom: MediaQuery.of(context).viewInsets.bottom,
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
             left: 16,
             right: 16,
             top: 16,
           ),
           child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Submit Daily Progress',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
+            child: Form(
+              key: form,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Submit Daily Progress',
+                    style: Theme.of(context).textTheme.titleLarge,
                   ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: tasksController,
-                  decoration: const InputDecoration(
-                    labelText: 'Tasks Completed Today',
-                    hintText: 'What did you accomplish?',
-                  ),
-                  maxLines: 3,
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: blockersController,
-                  decoration: const InputDecoration(
-                    labelText: 'Current Blockers',
-                    hintText: 'Any issues or blockers? (Optional)',
-                  ),
-                  maxLines: 3,
-                ),
-                const SizedBox(height: 16),
-                SubmitButton(
-                  onPressed: () async {
-                    if (tasksController.text.trim().isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Please enter tasks completed'),
-                        ),
-                      );
-                      return;
-                    }
-
-                    try {
-                      final userId = _pbService.currentUser?.id;
-                      if (userId == null) {
-                        throw Exception('User not authenticated');
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    decoration: const InputDecoration(
+                      labelText: 'Tasks Completed Today',
+                      hintText: 'What did you accomplish?',
+                    ),
+                    maxLines: 3,
+                    validator: (value) {
+                      final text = value?.trim() ?? '';
+                      if (text.isEmpty) return 'Enter tasks completed.';
+                      if (text.runes.length > 8000) {
+                        return 'Use at most 8,000 characters.';
                       }
-
-                      await PocketBaseService.createOnce(_pbService.client.collection('progress_reports'), submitId, {
+                      return null;
+                    },
+                    onSaved: (value) => tasks = value!.trim(),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    decoration: const InputDecoration(
+                      labelText: 'Current Blockers (optional)',
+                    ),
+                    maxLines: 3,
+                    validator: (value) =>
+                        (value?.trim().runes.length ?? 0) > 8000
+                        ? 'Use at most 8,000 characters.'
+                        : null,
+                    onSaved: (value) => blockers = value?.trim() ?? '',
+                  ),
+                  const SizedBox(height: 16),
+                  if (error case final message?) ...[
+                    InlineFormError(message),
+                    const SizedBox(height: 8),
+                  ],
+                  SubmitButton(
+                    onPressed: () async {
+                      setModalState(() => error = null);
+                      if (!form.currentState!.validate()) return;
+                      form.currentState!.save();
+                      try {
+                        final userId = _horizon.currentUser?.id;
+                        if (userId == null) {
+                          throw const HorizonError(
+                            'Sign in again to submit this report.',
+                          );
+                        }
+                        await _horizon.create('progress_reports', {
                           'user_id': userId,
-                          'tasks_completed': tasksController.text.trim(),
-                          'current_blockers': blockersController.text.trim(),
-                        },
-                      );
-
-                      if (context.mounted) {
-                        Navigator.pop(context);
+                          'tasks_completed': tasks,
+                          'current_blockers': blockers,
+                        }, id: submitId);
+                        if (!context.mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                             content: Text('Progress report submitted'),
                           ),
                         );
-                        _fetchReports();
+                        Navigator.pop(context);
+                        if (mounted) _fetchReports();
+                      } catch (e) {
+                        if (context.mounted) {
+                          setModalState(() => error = friendlyError(e));
+                        }
                       }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Failed to submit: ${e.toString()}'),
-                            backgroundColor: C.danger,
-                          ),
-                        );
-                      }
-                    }
-                  },
-                  child: const Text('Submit'),
-                ),
-                const SizedBox(height: 16),
-              ],
+                    },
+                    child: const Text('Submit'),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+              ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
   Future<void> _deleteReport(String reportId) async {
     try {
-      await _pbService.client.collection('progress_reports').delete(reportId);
+      await _horizon.delete('progress_reports', reportId);
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Report deleted'),
-          ),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Report deleted')));
         _fetchReports();
       }
     } catch (e) {
@@ -236,7 +223,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Failed to delete: ${e.toString()}'),
-            backgroundColor: C.danger,
+            backgroundColor: C.dangerFill,
           ),
         );
       }
@@ -249,7 +236,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
       builder: (BuildContext context) {
         return AlertDialog(
           title: const Text('Delete Report'),
-          content: const Text('Are you sure you want to delete this progress report?'),
+          content: const Text(
+            'Are you sure you want to delete this progress report?',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
@@ -260,9 +249,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                 Navigator.pop(context);
                 _deleteReport(reportId);
               },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: C.danger,
-              ),
+              style: C.dangerButtonStyle,
               child: const Text('Delete'),
             ),
           ],
@@ -283,7 +270,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isAdmin = _pbService.isAdmin;
+    final isAdmin = _horizon.isAdmin;
 
     return Scaffold(
       appBar: AppBar(
@@ -297,189 +284,198 @@ class _ProgressScreenState extends State<ProgressScreen> {
         ],
       ),
       body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(),
-            )
+          ? const Center(child: CircularProgressIndicator())
           : _reports.isEmpty
-              ? Center(
-                  child: Text(
-                    'No progress reports yet',
-                    style: TextStyle(fontSize: 18, color: C.muted),
-                  ),
-                )
-              : Column(
-                  children: [
-                    if (isAdmin) ...[
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        color: Theme.of(context).cardColor,
-                        child: Row(
-                          children: [
-                            // Date filter
-                            IconButton(
-                              icon: Icon(
-                                selectedFilterDate != null
-                                    ? Icons.event
-                                    : Icons.event_outlined,
-                                color: selectedFilterDate != null
-                                    ? C.accent
-                                    : C.line,
+          ? Center(
+              child: Text(
+                'No progress reports yet',
+                style: TextStyle(fontSize: 18, color: C.muted),
+              ),
+            )
+          : Column(
+              children: [
+                if (isAdmin) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    color: Theme.of(context).cardColor,
+                    child: Row(
+                      children: [
+                        // Date filter
+                        IconButton(
+                          icon: Icon(
+                            selectedFilterDate != null
+                                ? Icons.event
+                                : Icons.event_outlined,
+                            color: selectedFilterDate != null
+                                ? C.accent
+                                : C.muted,
+                          ),
+                          tooltip: 'Filter by date',
+                          onPressed: () async {
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: selectedFilterDate ?? DateTime.now(),
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime.now().add(
+                                const Duration(days: 365),
                               ),
-                              tooltip: 'Filter by date',
-                              onPressed: () async {
-                                final picked = await showDatePicker(
-                                  context: context,
-                                  initialDate: selectedFilterDate ?? DateTime.now(),
-                                  firstDate: DateTime(2020),
-                                  lastDate: DateTime.now().add(const Duration(days: 365)),
-                                );
-                                if (picked != null) {
-                                  setState(() {
-                                    selectedFilterDate = picked;
-                                  });
-                                }
-                              },
-                            ),
-                            if (selectedFilterDate != null)
-                              TextButton(
-                                onPressed: () {
-                                  setState(() {
-                                    selectedFilterDate = null;
-                                  });
-                                },
-                                child: Text(
-                                  DateFormat('MMM d, y').format(selectedFilterDate!),
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                            const SizedBox(width: 8),
-                            // Email filter dropdown
-                            Expanded(
-                              child: DropdownButton<String>(
-                                value: selectedFilterEmail,
-                                hint: const Text('All Users'),
-                                isExpanded: true,
-                                items: [
-                                  const DropdownMenuItem<String>(
-                                    value: 'All Users',
-                                    child: Text('All Users'),
-                                  ),
-                                  ..._uniqueUsers.map((user) {
-                                    return DropdownMenuItem<String>(
-                                      value: user,
-                                      child: Text(
-                                        user,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    );
-                                  }),
-                                ],
-                                onChanged: (String? value) {
-                                  setState(() {
-                                    selectedFilterEmail = value;
-                                  });
-                                },
-                              ),
-                            ),
-                          ],
+                            );
+                            if (picked != null) {
+                              setState(() {
+                                selectedFilterDate = picked;
+                              });
+                            }
+                          },
                         ),
-                      ),
-                    ],
-                    Expanded(
-                      child: RefreshIndicator(
-                        onRefresh: _fetchReports,
-                        child: ListView.builder(
-                          padding: const EdgeInsets.all(16.0),
-                          itemCount: _filteredReports.length,
-                          itemBuilder: (context, index) {
-                            final report = _filteredReports[index];
-                      final tasksCompleted = report.data['tasks_completed'] ?? '';
-                      final currentBlockers = report.data['current_blockers'] ?? '';
-                      final created = report.data['created'];
-                      final displayName = getUserDisplayName(report);
-
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: Padding(
-                          padding: const EdgeInsets.all(16.0),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          displayName,
-                                          style: const TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          _formatDateTime(created),
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: C.muted,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                        if (selectedFilterDate != null)
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
+                                selectedFilterDate = null;
+                              });
+                            },
+                            child: Text(
+                              DateFormat(
+                                'MMM d, y',
+                              ).format(selectedFilterDate!),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        const SizedBox(width: 8),
+                        // Email filter dropdown
+                        Expanded(
+                          child: DropdownButton<String>(
+                            value: selectedFilterEmail,
+                            hint: const Text('All Users'),
+                            isExpanded: true,
+                            items: [
+                              const DropdownMenuItem<String>(
+                                value: 'All Users',
+                                child: Text('All Users'),
+                              ),
+                              ..._uniqueUsers.map((user) {
+                                return DropdownMenuItem<String>(
+                                  value: user,
+                                  child: Text(
+                                    user,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                  if (isAdmin)
-                                    IconButton(
-                                      icon: const Icon(Icons.delete, size: 20),
-                                      tooltip: 'Delete',
-                                      color: C.danger,
-                                      onPressed: () => _confirmDelete(report.id),
+                                );
+                              }),
+                            ],
+                            onChanged: (String? value) {
+                              setState(() {
+                                selectedFilterEmail = value;
+                              });
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: _fetchReports,
+                    child: ListView.builder(
+                      padding: const EdgeInsets.all(16.0),
+                      itemCount: _filteredReports.length,
+                      itemBuilder: (context, index) {
+                        final report = _filteredReports[index];
+                        final tasksCompleted =
+                            report.data['tasks_completed'] ?? '';
+                        final currentBlockers =
+                            report.data['current_blockers'] ?? '';
+                        final created = report.data['created'];
+                        final displayName = getUserDisplayName(report);
+
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16.0),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            displayName,
+                                            style: const TextStyle(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            _formatDateTime(created),
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: C.muted,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                ],
-                              ),
-                              const Divider(height: 24),
-                              const Text(
-                                'Tasks Completed:',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.bold,
+                                    if (isAdmin)
+                                      IconButton(
+                                        icon: const Icon(
+                                          Icons.delete,
+                                          size: 20,
+                                        ),
+                                        tooltip: 'Delete',
+                                        color: C.danger,
+                                        onPressed: () =>
+                                            _confirmDelete(report.id),
+                                      ),
+                                  ],
                                 ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                tasksCompleted,
-                                style: const TextStyle(fontSize: 14),
-                              ),
-                              if (currentBlockers.isNotEmpty) ...[
-                                const SizedBox(height: 12),
-                                Text(
-                                  'Blockers:',
+                                const Divider(height: 24),
+                                const Text(
+                                  'Tasks Completed:',
                                   style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.bold,
-                                    color: C.danger,
                                   ),
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  currentBlockers,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    color: C.danger,
-                                  ),
+                                  tasksCompleted,
+                                  style: const TextStyle(fontSize: 14),
                                 ),
+                                if (currentBlockers.isNotEmpty) ...[
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    'Blockers:',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                      color: C.danger,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    currentBlockers,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: C.danger,
+                                    ),
+                                  ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 ),
-                    ),
-                  ],
-                ),
+              ],
+            ),
       floatingActionButton: FloatingActionButton(
         onPressed: _showSubmitReportSheet,
         tooltip: 'Submit Progress',

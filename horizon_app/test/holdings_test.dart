@@ -1,9 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pocketbase/pocketbase.dart';
-import 'package:horizon_app/services/pocketbase_service.dart';
+import 'package:horizon_app/services/horizon_service.dart';
 
-RecordModel log(String item, String action, int qty) =>
-    RecordModel.fromJson({'item': item, 'action': action, 'quantity': qty});
+HorizonRecord log(String item, String action, int qty) =>
+    HorizonRecord({'item': item, 'action': action, 'quantity': qty});
 
 void main() {
   test('old over-returns never become credit', () {
@@ -15,7 +14,11 @@ void main() {
       log('led', 'Returned', 5),
       log('led', 'Returned Damaged', 5),
       log('mpu', 'Checked Out', 4),
-      log('mpu', 'Damaged', 1), // shelf damage report: doesn't change what you hold
+      log(
+        'mpu',
+        'Damaged',
+        1,
+      ), // shelf damage report: doesn't change what you hold
     ];
     expect(holdings(logs), {'esp32': 1, 'led': 0, 'mpu': 4});
   });

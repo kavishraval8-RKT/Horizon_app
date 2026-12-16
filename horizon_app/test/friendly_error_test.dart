@@ -1,24 +1,36 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pocketbase/pocketbase.dart';
-import 'package:horizon_app/services/pocketbase_service.dart';
+import 'package:horizon_app/services/horizon_service.dart';
+import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
-  test('errors read as plain language', () {
-    expect(friendlyError(ClientException(statusCode: 0)), contains('No internet'));
-    expect(friendlyError(ClientException(statusCode: 530)), contains('server is offline')); // Cloudflare: tunnel down
-    expect(friendlyError(ClientException(statusCode: 502)), contains('server is offline'));
-    expect(friendlyError(ClientException(statusCode: 401)), contains('login has expired'));
-    expect(friendlyError(ClientException(statusCode: 400, response: {'message': 'Only 2 available.'})),
-        'Only 2 available.');
-    expect(friendlyError(Exception('boom')), 'Something went wrong. Please try again.');
-    // A field's own reason beats the generic "Failed to create record."
+  test('backend errors read as plain language', () {
     expect(
-        friendlyError(ClientException(statusCode: 400, response: {
-          'message': 'Failed to create record.',
-          'data': {'photo': {'code': 'validation_invalid_mime_type', 'message': 'mime type must be one of: image/jpeg'}},
-        })),
-        'mime type must be one of: image/jpeg');
-    expect(friendlyError(ClientException(statusCode: 403, response: {'message': 'Only admins can restock.'})),
-        'Only admins can restock.');
+      friendlyError(http.ClientException('offline')),
+      contains('Check your connection'),
+    );
+    expect(
+      friendlyError(
+        const AuthException(
+          'Invalid login credentials',
+          code: 'invalid_credentials',
+        ),
+      ),
+      'The email or password is incorrect.',
+    );
+    expect(
+      friendlyError(const StockRejected('Only 2 available.', 'part')),
+      'Only 2 available.',
+    );
+    expect(
+      friendlyError(
+        const PostgrestException(message: 'booking_no_overlap', code: '23P01'),
+      ),
+      'That slot overlaps an existing booking.',
+    );
+    expect(
+      friendlyError(Exception('boom')),
+      'Something went wrong. Please try again.',
+    );
   });
 }

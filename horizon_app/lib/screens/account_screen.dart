@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:pocketbase/pocketbase.dart';
-import '../services/pocketbase_service.dart';
+import '../services/horizon_service.dart';
 import '../theme.dart';
 
 /// User details + change password.
@@ -12,9 +11,9 @@ class AccountScreen extends StatefulWidget {
 }
 
 class _AccountScreenState extends State<AccountScreen> {
-  final _pb = PocketBaseService();
+  final _horizon = HorizonService();
   late final _nameController =
-      TextEditingController(text: _pb.currentUser?.getStringValue('name'));
+      TextEditingController(text: _horizon.currentUser?.getStringValue('name'));
   final _oldPassword = TextEditingController();
   final _newPassword = TextEditingController();
   final _confirmPassword = TextEditingController();
@@ -31,41 +30,26 @@ class _AccountScreenState extends State<AccountScreen> {
 
   void _toast(String msg, {bool error = false}) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: error ? C.danger : null),
+      SnackBar(content: Text(msg), backgroundColor: error ? C.dangerFill : null),
     );
   }
 
-  String _reason(Object e) {
-    if (e is! ClientException) return '$e';
-    // Field errors (e.g. "oldPassword: Missing or invalid old password.") beat the generic message
-    final data = e.response['data'];
-    if (data is Map && data.isNotEmpty) {
-      final first = data.values.first;
-      if (first is Map && first['message'] != null) return first['message'];
-    }
-    return e.response['message'] ?? '$e';
-  }
-
   Future<void> _saveName() async {
-    final user = _pb.currentUser;
+    final user = _horizon.currentUser;
     if (user == null) return;
     setState(() => _savingName = true);
     try {
-      // The SDK updates the stored login record when you update yourself.
-      await _pb.client.collection('users').update(user.id, body: {
-        'name': _nameController.text.trim(),
-        'emailVisibility': true, // required field; old accounts may have it off
-      });
+      await _horizon.changeName(_nameController.text.trim());
       if (mounted) _toast('Name saved');
     } catch (e) {
-      if (mounted) _toast(_reason(e), error: true);
+      if (mounted) _toast(friendlyError(e), error: true);
     } finally {
       if (mounted) setState(() => _savingName = false);
     }
   }
 
   Future<void> _changePassword() async {
-    final user = _pb.currentUser;
+    final user = _horizon.currentUser;
     if (user == null) return;
     if (_newPassword.text.length < 8) {
       _toast('New password must be at least 8 characters', error: true);
@@ -77,20 +61,14 @@ class _AccountScreenState extends State<AccountScreen> {
     }
     setState(() => _savingPassword = true);
     try {
-      await _pb.client.collection('users').update(user.id, body: {
-        'oldPassword': _oldPassword.text,
-        'password': _newPassword.text,
-        'passwordConfirm': _confirmPassword.text,
-        'emailVisibility': true,
-      });
-      // Changing the password invalidates every login, including this one: sign straight back in.
-      await _pb.login(user.getStringValue('email'), _newPassword.text);
+      await _horizon.changePassword(_oldPassword.text, _newPassword.text);
+      if (!mounted) return;
       for (final c in [_oldPassword, _newPassword, _confirmPassword]) {
         c.clear();
       }
-      if (mounted) _toast('Password changed. Other devices have been signed out.');
+      if (mounted) _toast('Password changed.');
     } catch (e) {
-      if (mounted) _toast(_reason(e), error: true);
+      if (mounted) _toast(friendlyError(e), error: true);
     } finally {
       if (mounted) setState(() => _savingPassword = false);
     }
@@ -113,7 +91,7 @@ class _AccountScreenState extends State<AccountScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final user = _pb.currentUser;
+    final user = _horizon.currentUser;
     final role = user?.getStringValue('role') ?? '';
 
     return Scaffold(

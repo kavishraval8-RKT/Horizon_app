@@ -12,6 +12,22 @@ val keyProperties = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
+val releaseStore = keyProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { file(it) }
+val missingSigningSettings = listOf("keyAlias", "keyPassword", "storeFile", "storePassword")
+    .filter { keyProperties.getProperty(it).isNullOrBlank() }
+val validateHorizonReleaseSigning = tasks.register("validateHorizonReleaseSigning") {
+    doLast {
+        check(missingSigningSettings.isEmpty()) {
+            "Release signing requires android/key.properties with: ${missingSigningSettings.joinToString()}."
+        }
+        check(releaseStore?.isFile == true) {
+            "The release keystore configured in android/key.properties could not be found."
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(validateHorizonReleaseSigning)
+}
 
 android {
     namespace = "com.example.horizon_app"
@@ -32,22 +48,29 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+    }
+
+    if (providers.environmentVariable("HORIZON_ANDROID_ARM64_ONLY").orNull == "true") {
+        // Some AndroidX dependencies ship JNI libraries for all ABIs even
+        // when Flutter builds its application and engine for ARM64 only.
+        packaging.jniLibs.excludes.addAll(
+            listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
+        )
     }
 
     signingConfigs {
         create("release") {
             keyAlias = keyProperties["keyAlias"] as String?
             keyPassword = keyProperties["keyPassword"] as String?
-            storeFile = (keyProperties["storeFile"] as String?)?.let { file(it) }
+            storeFile = releaseStore
             storePassword = keyProperties["storePassword"] as String?
         }
     }
 
     buildTypes {
         release {
-            // Falls back to debug keys when key.properties is missing (e.g. a fresh clone)
-            signingConfig = if (keyProperties.isEmpty) signingConfigs.getByName("debug")
-                            else signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
 import 'screens/login_screen.dart';
 import 'screens/home_screen.dart';
-import 'services/pocketbase_service.dart';
+import 'services/horizon_service.dart';
 import 'theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize PocketBase with persistent auth storage
-  await PocketBaseService().init();
+  await HorizonService().init();
   await loadThemeMode();
 
   runApp(const HorizonApp());
@@ -27,12 +26,14 @@ class _HorizonAppState extends State<HorizonApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     themeMode.addListener(_rebuild);
+    HorizonService().signedIn.addListener(_rebuild);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     themeMode.removeListener(_rebuild);
+    HorizonService().signedIn.removeListener(_rebuild);
     super.dispose();
   }
 
@@ -45,7 +46,8 @@ class _HorizonAppState extends State<HorizonApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final systemDark =
-        WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
+        WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+        Brightness.dark;
     final dark = switch (themeMode.value) {
       ThemeMode.dark => true,
       ThemeMode.light => false,
@@ -55,15 +57,13 @@ class _HorizonAppState extends State<HorizonApp> with WidgetsBindingObserver {
 
     return MaterialApp(
       // Screens read colours from C directly, so rebuild the whole tree when they change.
-      key: ValueKey(dark),
+      key: ValueKey((dark, HorizonService().signedIn.value)),
       title: 'Horizon',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(C.p),
-      home: PocketBaseService().isAuthenticated ? const HomeScreen() : const LoginScreen(),
-      routes: {
-        '/login': (context) => const LoginScreen(),
-        '/home': (context) => const HomeScreen(),
-      },
+      home: HorizonService().signedIn.value
+          ? const HomeScreen()
+          : const LoginScreen(),
     );
   }
 }

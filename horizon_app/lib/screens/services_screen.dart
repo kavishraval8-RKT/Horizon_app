@@ -1,21 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:pocketbase/pocketbase.dart';
-import '../services/pocketbase_service.dart';
+import '../services/horizon_service.dart';
 import '../theme.dart';
+import '../widgets/booking_form_dialog.dart';
 
 IconData _equipmentIcon(String name) {
   final n = name.toLowerCase();
   if (n.contains('print')) return Icons.print_outlined;
   if (n.contains('solder')) return Icons.electrical_services;
-  if (n.contains('drill') || n.contains('lathe') || n.contains('mill')) return Icons.precision_manufacturing_outlined;
+  if (n.contains('drill') || n.contains('lathe') || n.contains('mill')) {
+    return Icons.precision_manufacturing_outlined;
+  }
   if (n.contains('laser') || n.contains('cut')) return Icons.content_cut;
-  if (n.contains('scope') || n.contains('meter')) return Icons.monitor_heart_outlined;
+  if (n.contains('scope') || n.contains('meter')) {
+    return Icons.monitor_heart_outlined;
+  }
   return Icons.handyman_outlined;
 }
-
-String _reason(Object e) =>
-    e is ClientException ? (e.response['message'] ?? '$e').toString() : '$e';
 
 /// Services: shared equipment that members book in time slots.
 class ServicesScreen extends StatefulWidget {
@@ -26,9 +27,10 @@ class ServicesScreen extends StatefulWidget {
 }
 
 class _ServicesScreenState extends State<ServicesScreen> {
-  final _pb = PocketBaseService();
-  List<RecordModel> _equipment = [];
+  final _horizon = HorizonService();
+  List<HorizonRecord> _equipment = [];
   bool _loading = true;
+  String? _loadError;
 
   @override
   void initState() {
@@ -39,13 +41,16 @@ class _ServicesScreenState extends State<ServicesScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final items = await _pb.client.collection('equipment').getFullList(sort: 'name');
-      if (mounted) setState(() => _equipment = items);
+      final items = await _horizon.rows('equipment', order: 'name');
+      if (mounted) {
+        setState(() {
+          _equipment = items;
+          _loadError = null;
+        });
+      }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Couldn't load. ${friendlyError(e)}"), backgroundColor: C.danger),
-        );
+        setState(() => _loadError = friendlyError(e));
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -65,47 +70,68 @@ class _ServicesScreenState extends State<ServicesScreen> {
             TextField(
               controller: name,
               autofocus: true,
-              decoration: const InputDecoration(labelText: 'Name', hintText: 'e.g. 3D printer'),
+              decoration: const InputDecoration(
+                labelText: 'Name',
+                hintText: 'e.g. 3D printer',
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: notes,
-              decoration: const InputDecoration(labelText: 'Notes (optional)', hintText: 'Location, rules'),
+              decoration: const InputDecoration(
+                labelText: 'Notes (optional)',
+                hintText: 'Location, rules',
+              ),
             ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(c, true), child: const Text('Add')),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Add'),
+          ),
         ],
       ),
     );
     if (ok != true || name.text.trim().isEmpty) return;
     try {
-      await _pb.client.collection('equipment').create(
-        body: {'name': name.text.trim(), 'notes': notes.text.trim()},
-      );
+      await _horizon.create('equipment', {
+        'name': name.text.trim(),
+        'notes': notes.text.trim(),
+      });
       _load();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_reason(e)), backgroundColor: C.danger),
+          SnackBar(
+            content: Text(friendlyError(e)),
+            backgroundColor: C.dangerFill,
+          ),
         );
       }
     }
   }
 
-  Future<void> _deleteEquipment(RecordModel item) async {
+  Future<void> _deleteEquipment(HorizonRecord item) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Remove equipment'),
-        content: Text('Remove "${item.getStringValue('name')}" and all its bookings?'),
+        content: Text(
+          'Remove "${item.getStringValue('name')}" and all its bookings?',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
             onPressed: () => Navigator.pop(c, true),
-            style: ElevatedButton.styleFrom(backgroundColor: C.danger, foregroundColor: C.text),
+            style: C.dangerButtonStyle,
             child: const Text('Remove'),
           ),
         ],
@@ -113,12 +139,15 @@ class _ServicesScreenState extends State<ServicesScreen> {
     );
     if (ok != true) return;
     try {
-      await _pb.client.collection('equipment').delete(item.id);
+      await _horizon.delete('equipment', item.id);
       _load();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_reason(e)), backgroundColor: C.danger),
+          SnackBar(
+            content: Text(friendlyError(e)),
+            backgroundColor: C.dangerFill,
+          ),
         );
       }
     }
@@ -126,7 +155,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isAdmin = _pb.isAdmin;
+    final isAdmin = _horizon.isAdmin;
     return Scaffold(
       appBar: AppBar(title: const Text('Services')),
       body: _loading
@@ -136,56 +165,78 @@ class _ServicesScreenState extends State<ServicesScreen> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
-                  Text('EQUIPMENT BOOKING',
-                      style: TextStyle(color: C.muted, fontSize: 12, letterSpacing: 1.2)),
+                  Text(
+                    'EQUIPMENT BOOKING',
+                    style: TextStyle(
+                      color: C.muted,
+                      fontSize: 12,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
                   const SizedBox(height: 12),
-                  if (_equipment.isEmpty)
+                  if (_loadError case final error?)
+                    _LoadError(
+                      message: "Couldn't load equipment. $error",
+                      retry: _load,
+                    )
+                  else if (_equipment.isEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 48),
                       child: Text(
                         isAdmin
-                            ? 'No equipment yet. Tap + to add the first one.'
+                            ? 'No equipment yet. Use Add equipment to get started.'
                             : 'No bookable equipment yet. Ask an admin to add some.',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: C.muted),
                       ),
                     ),
-                  for (final item in _equipment) ...[
+                  for (final item in _equipment)
                     Card(
-                      child: InkWell(
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => EquipmentBookingsScreen(equipment: item)),
-                        ),
-                        onLongPress: isAdmin ? () => _deleteEquipment(item) : null,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                          child: Row(
-                            children: [
-                              IconTile(_equipmentIcon(item.getStringValue('name')), C.text, size: 40),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(item.getStringValue('name'),
-                                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
-                                    if (item.getStringValue('notes').isNotEmpty) ...[
-                                      const SizedBox(height: 4),
-                                      Text(item.getStringValue('notes'),
-                                          style: TextStyle(color: C.muted, fontSize: 13)),
-                                    ],
-                                  ],
+                      margin: const EdgeInsets.only(bottom: 8),
+                      clipBehavior: Clip.antiAlias,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Semantics(
+                              button: true,
+                              child: ListTile(
+                                leading: IconTile(
+                                  _equipmentIcon(item.getStringValue('name')),
+                                  C.text,
+                                  size: 40,
+                                ),
+                                title: FocusOutline(
+                                  child: Text(item.getStringValue('name')),
+                                ),
+                                subtitle: item.getStringValue('notes').isEmpty
+                                    ? null
+                                    : Text(item.getStringValue('notes')),
+                                trailing: const Icon(Icons.chevron_right),
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => EquipmentBookingsScreen(
+                                      equipment: item,
+                                    ),
+                                  ),
                                 ),
                               ),
-                              Icon(Icons.chevron_right, color: C.muted),
-                            ],
+                            ),
                           ),
-                        ),
+                          if (isAdmin)
+                            PopupMenuButton<String>(
+                              tooltip: "Manage ${item.getStringValue('name')}",
+                              onSelected: (_) => _deleteEquipment(item),
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'remove',
+                                  child: Text('Remove equipment'),
+                                ),
+                              ],
+                            ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 8),
-                  ],
                 ],
               ),
             ),
@@ -202,17 +253,19 @@ class _ServicesScreenState extends State<ServicesScreen> {
 
 /// Upcoming bookings for one piece of equipment, plus "Book a slot".
 class EquipmentBookingsScreen extends StatefulWidget {
-  final RecordModel equipment;
+  final HorizonRecord equipment;
   const EquipmentBookingsScreen({super.key, required this.equipment});
 
   @override
-  State<EquipmentBookingsScreen> createState() => _EquipmentBookingsScreenState();
+  State<EquipmentBookingsScreen> createState() =>
+      _EquipmentBookingsScreenState();
 }
 
 class _EquipmentBookingsScreenState extends State<EquipmentBookingsScreen> {
-  final _pb = PocketBaseService();
-  List<RecordModel> _bookings = [];
+  final _horizon = HorizonService();
+  List<HorizonRecord> _bookings = [];
   bool _loading = true;
+  String? _loadError;
 
   static final _day = DateFormat('EEE d MMM');
   static final _time = DateFormat('HH:mm');
@@ -223,117 +276,84 @@ class _EquipmentBookingsScreenState extends State<EquipmentBookingsScreen> {
     _load();
   }
 
-  void _toast(String msg, {bool error = false}) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), backgroundColor: error ? C.danger : null),
+  void _toast(String msg, {bool error = false}) =>
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: error ? C.dangerFill : null,
+        ),
       );
 
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final items = await _pb.client.collection('bookings').getFullList(
-            filter: _pb.client.filter('equipment = {:eq} && end >= {:now}', {
-              'eq': widget.equipment.id,
-              'now': DateTime.now().toUtc(),
-            }),
-            sort: 'start',
-            expand: 'user',
-          );
-      if (mounted) setState(() => _bookings = items);
+      final items = await _horizon.rows(
+        'bookings',
+        equals: {'equipment': widget.equipment.id},
+        fromColumn: 'end',
+        fromValue: DateTime.now().toUtc().toIso8601String(),
+        order: 'start',
+        select: '*,actor:profiles(id,name)',
+      );
+      if (mounted) {
+        setState(() {
+          _bookings = items;
+          _loadError = null;
+        });
+      }
     } catch (e) {
-      if (mounted) _toast("Couldn't load. ${friendlyError(e)}", error: true);
+      if (mounted) setState(() => _loadError = friendlyError(e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  DateTime _local(RecordModel b, String field) =>
+  DateTime _local(HorizonRecord b, String field) =>
       DateTime.parse(b.getStringValue(field)).toLocal();
 
-  String _who(RecordModel b) {
-    final user = b.get<RecordModel?>('expand.user');
+  String _who(HorizonRecord b) {
+    final user = b.related('actor');
     if (user == null) return 'Someone';
     final name = user.getStringValue('name');
-    return name.isNotEmpty ? name : user.getStringValue('email');
+    return name.isNotEmpty ? name : 'Team member';
   }
 
   Future<void> _book() async {
-    final now = DateTime.now();
-    final date = await showDatePicker(
+    final booked = await showDialog<bool>(
       context: context,
-      firstDate: DateTime(now.year, now.month, now.day),
-      lastDate: now.add(const Duration(days: 90)),
-      initialDate: now,
-    );
-    if (date == null || !mounted) return;
-    final from = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(hour: now.hour + 1 > 23 ? 23 : now.hour + 1, minute: 0),
-      helpText: 'START TIME',
-    );
-    if (from == null || !mounted) return;
-    final to = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(hour: from.hour + 1 > 23 ? 23 : from.hour + 1, minute: from.minute),
-      helpText: 'END TIME',
-    );
-    if (to == null || !mounted) return;
-
-    final purpose = TextEditingController();
-    final start = DateTime(date.year, date.month, date.day, from.hour, from.minute);
-    final end = DateTime(date.year, date.month, date.day, to.hour, to.minute);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Confirm booking'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(widget.equipment.getStringValue('name'),
-                style: const TextStyle(fontWeight: FontWeight.w600)),
-            const SizedBox(height: 4),
-            Text('${_day.format(start)}  ${_time.format(start)}–${_time.format(end)}', style: mono),
-            const SizedBox(height: 16),
-            TextField(
-              controller: purpose,
-              decoration: const InputDecoration(labelText: 'Purpose (optional)'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(c, true), child: const Text('Book')),
-        ],
+      barrierDismissible: false,
+      builder: (_) => BookingFormDialog(
+        equipmentName: widget.equipment.getStringValue('name'),
+        onBook: (start, end, purpose) async {
+          await _horizon.create('bookings', {
+            'equipment': widget.equipment.id,
+            'user': _horizon.currentUser?.id,
+            'start': start.toUtc().toIso8601String(),
+            'end': end.toUtc().toIso8601String(),
+            'purpose': purpose,
+          });
+        },
       ),
     );
-    if (confirmed != true) return;
-
-    try {
-      // The server rejects overlaps and end-before-start (backend/pb_hooks/bookings.pb.js)
-      await _pb.client.collection('bookings').create(body: {
-        'equipment': widget.equipment.id,
-        'user': _pb.currentUser?.id,
-        'start': start.toUtc().toIso8601String(),
-        'end': end.toUtc().toIso8601String(),
-        'purpose': purpose.text.trim(),
-      });
-      if (mounted) _toast('Booked');
-      _load();
-    } catch (e) {
-      if (mounted) _toast(_reason(e), error: true);
+    if (booked == true && mounted) {
+      _toast('Booked');
+      await _load();
     }
   }
 
-  Future<void> _cancel(RecordModel b) async {
+  Future<void> _cancel(HorizonRecord b) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Cancel booking?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep')),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Keep'),
+          ),
           ElevatedButton(
             onPressed: () => Navigator.pop(c, true),
-            style: ElevatedButton.styleFrom(backgroundColor: C.danger, foregroundColor: C.text),
+            style: C.dangerButtonStyle,
             child: const Text('Cancel booking'),
           ),
         ],
@@ -341,17 +361,17 @@ class _EquipmentBookingsScreenState extends State<EquipmentBookingsScreen> {
     );
     if (ok != true) return;
     try {
-      await _pb.client.collection('bookings').delete(b.id);
+      await _horizon.delete('bookings', b.id);
       _load();
     } catch (e) {
-      if (mounted) _toast(_reason(e), error: true);
+      if (mounted) _toast(friendlyError(e), error: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final me = _pb.currentUser?.id;
-    final isAdmin = _pb.isAdmin;
+    final me = _horizon.currentUser?.id;
+    final isAdmin = _horizon.isAdmin;
     String? lastDay;
 
     return Scaffold(
@@ -363,56 +383,87 @@ class _EquipmentBookingsScreenState extends State<EquipmentBookingsScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
                 children: [
-                  if (_bookings.isEmpty)
+                  if (_loadError case final error?)
+                    _LoadError(
+                      message: "Couldn't load bookings. $error",
+                      retry: _load,
+                    )
+                  else if (_bookings.isEmpty)
                     Padding(
                       padding: EdgeInsets.only(top: 48),
-                      child: Text('Free. No upcoming bookings.',
-                          textAlign: TextAlign.center, style: TextStyle(color: C.muted)),
+                      child: Text(
+                        'No upcoming bookings.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: C.muted),
+                      ),
                     ),
-                  for (final b in _bookings) ...() {
-                    final start = _local(b, 'start');
-                    final end = _local(b, 'end');
-                    final day = _day.format(start);
-                    final mine = b.getStringValue('user') == me;
-                    final header = day != lastDay;
-                    lastDay = day;
-                    return [
-                      if (header)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 16, bottom: 8),
-                          child: Text(day.toUpperCase(),
-                              style: TextStyle(color: C.muted, fontSize: 12, letterSpacing: 1.2)),
-                        ),
-                      Card(
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(4),
-                          side: BorderSide(color: mine ? C.accent : C.line),
-                        ),
-                        child: InkWell(
-                          onTap: (mine || isAdmin) ? () => _cancel(b) : null,
+                  for (final b in _bookings)
+                    ...() {
+                      final start = _local(b, 'start');
+                      final end = _local(b, 'end');
+                      final day = _day.format(start);
+                      final mine = b.getStringValue('user') == me;
+                      final header = day != lastDay;
+                      lastDay = day;
+                      return [
+                        if (header)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 16, bottom: 8),
+                            child: Text(
+                              day.toUpperCase(),
+                              style: TextStyle(
+                                color: C.muted,
+                                fontSize: 12,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                          ),
+                        Card(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(4),
+                            side: BorderSide(color: mine ? C.accent : C.line),
+                          ),
                           child: Padding(
                             padding: const EdgeInsets.all(14),
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('${_time.format(start)}\n${_time.format(end)}',
-                                    style: mono.copyWith(fontSize: 15, height: 1.4)),
+                                Text(
+                                  '${_time.format(start)}\n${_time.format(end)}',
+                                  style: mono.copyWith(
+                                    fontSize: 15,
+                                    height: 1.4,
+                                  ),
+                                ),
                                 const SizedBox(width: 16),
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      Text(mine ? 'You' : _who(b),
-                                          style: const TextStyle(fontWeight: FontWeight.w500)),
-                                      if (b.getStringValue('purpose').isNotEmpty) ...[
+                                      Text(
+                                        mine ? 'You' : _who(b),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                      if (b
+                                          .getStringValue('purpose')
+                                          .isNotEmpty) ...[
                                         const SizedBox(height: 2),
-                                        Text(b.getStringValue('purpose'),
-                                            style: TextStyle(color: C.muted, fontSize: 13)),
+                                        Text(
+                                          b.getStringValue('purpose'),
+                                          style: TextStyle(
+                                            color: C.muted,
+                                            fontSize: 13,
+                                          ),
+                                        ),
                                       ],
                                       if (mine || isAdmin) ...[
-                                        const SizedBox(height: 6),
-                                        Text('Tap to cancel',
-                                            style: TextStyle(color: C.muted, fontSize: 11)),
+                                        TextButton(
+                                          onPressed: () => _cancel(b),
+                                          child: const Text('Cancel booking'),
+                                        ),
                                       ],
                                     ],
                                   ),
@@ -421,10 +472,9 @@ class _EquipmentBookingsScreenState extends State<EquipmentBookingsScreen> {
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                    ];
-                  }(),
+                        const SizedBox(height: 8),
+                      ];
+                    }(),
                 ],
               ),
             ),
@@ -432,6 +482,32 @@ class _EquipmentBookingsScreenState extends State<EquipmentBookingsScreen> {
         onPressed: _book,
         icon: const Icon(Icons.add),
         label: const Text('Book a slot'),
+      ),
+    );
+  }
+}
+
+class _LoadError extends StatelessWidget {
+  const _LoadError({required this.message, required this.retry});
+
+  final String message;
+  final VoidCallback retry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Text(message, style: TextStyle(color: C.danger)),
+            ),
+            TextButton(onPressed: retry, child: const Text('Retry')),
+          ],
+        ),
       ),
     );
   }

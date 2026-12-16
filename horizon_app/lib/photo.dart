@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'theme.dart';
 
@@ -18,12 +17,12 @@ Future<XFile?> pickPhoto(BuildContext context) async {
         children: [
           ListTile(
             leading: const Icon(Icons.photo_camera_outlined),
-            title: const Text('Take a photo'),
+            title: const FocusOutline(child: Text('Take a photo')),
             onTap: () => Navigator.pop(c, ImageSource.camera),
           ),
           ListTile(
             leading: const Icon(Icons.photo_library_outlined),
-            title: const Text('Choose from gallery'),
+            title: const FocusOutline(child: Text('Choose from gallery')),
             onTap: () => Navigator.pop(c, ImageSource.gallery),
           ),
         ],
@@ -36,14 +35,14 @@ Future<XFile?> pickPhoto(BuildContext context) async {
     if (photo == null || _supported(photo)) return photo;
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: const Text('Please choose a JPEG, PNG or WebP photo.'), backgroundColor: C.danger),
+        SnackBar(content: const Text('Please choose a JPEG, PNG or WebP photo.'), backgroundColor: C.dangerFill),
       );
     }
     return null;
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Couldn't open the ${source.name}."), backgroundColor: C.danger),
+        SnackBar(content: Text("Couldn't open the ${source.name}."), backgroundColor: C.dangerFill),
       );
     }
     return null;
@@ -60,10 +59,6 @@ bool _supported(XFile photo) {
   // No type info at all (some web pickers): let the server decide and explain
   return dot < 0 || _types.contains(photo.name.substring(dot + 1).toLowerCase());
 }
-
-/// The picked photo as an upload part for the ledger's `photo` field.
-Future<http.MultipartFile> photoPart(XFile photo) async =>
-    http.MultipartFile.fromBytes('photo', await photo.readAsBytes(), filename: photo.name);
 
 /// "Add photo" button that turns into a small preview with a remove control once picked.
 class PhotoField extends StatelessWidget {
