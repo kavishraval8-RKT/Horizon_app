@@ -19,7 +19,6 @@ else
   [ -f supabase.local.json ] || { echo "supabase.local.json is missing. See the README for setup."; exit 1; }
   DEFINES=(--dart-define-from-file=supabase.local.json)
 fi
-DEFINES+=(--dart-define=APP_VERSION="$VERSION")
 mkdir -p dist
 flutter build apk --release "${DEFINES[@]}"
 cp build/app/outputs/flutter-apk/app-release.apk dist/Horizon.apk

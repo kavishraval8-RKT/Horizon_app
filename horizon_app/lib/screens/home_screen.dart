@@ -12,7 +12,6 @@ import 'requests_screen.dart';
 import 'return_parts_screen.dart';
 import 'admin_ledger_screen.dart';
 import 'services_screen.dart';
-import '../update_check.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -23,14 +22,6 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _currentIndex = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) checkForUpdate(context);
-    });
-  }
 
   @override
   Widget build(BuildContext context) {

@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:horizon_app/main.dart';
@@ -40,6 +43,53 @@ void main() {
 
     expect(find.text('Login').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('A newer APK is offered before sign-in and can be dismissed', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await HorizonService().init();
+    const appInfo = MethodChannel('horizon/app_info');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      appInfo,
+      (call) async => call.method == 'versionName' ? '2.0.0' : null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        appInfo,
+        null,
+      ),
+    );
+
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(const HorizonApp());
+        await tester.pumpAndSettle();
+        expect(find.text('Horizon v2.1.0 is available.'), findsOneWidget);
+        expect(find.text('Download APK').hitTestable(), findsOneWidget);
+        expect(find.text('Login'), findsOneWidget);
+        await tester.tap(find.text('Later'));
+        await tester.pumpAndSettle();
+        expect(find.text('Download APK'), findsNothing);
+        expect(find.text('Login'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+      () => MockClient(
+        (_) async => http.Response('''
+          {
+            "tag_name": "v2.1.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [{
+              "name": "Horizon.apk",
+              "state": "uploaded",
+              "browser_download_url": "https://github.com/kavishraval8-RKT/Horizon_app/releases/download/v2.1.0/Horizon.apk"
+            }]
+          }
+          ''', 200),
+      ),
+    );
   });
 
   testWidgets('Navigation keeps the selected destination when resized', (

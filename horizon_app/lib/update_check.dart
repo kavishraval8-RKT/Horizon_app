@@ -1,48 +1,87 @@
 import 'dart:convert';
-import 'package:flutter/material.dart';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:url_launcher/url_launcher.dart';
 
-/// Members install the APK from GitHub Releases, so nothing updates it for them.
-/// On launch, compare our version with the latest release and offer the download.
+const _repository = 'kavishraval8-RKT/Horizon_app';
+const _apkName = 'Horizon.apk';
+const _appInfo = MethodChannel('horizon/app_info');
+final _stableVersion = RegExp(r'^v?(\d+)\.(\d+)(?:\.(\d+))?$');
 
-/// Set by build_release.sh from pubspec.yaml. Empty in debug builds: no check.
-const appVersion = String.fromEnvironment('APP_VERSION');
-const _repo = 'kavishraval8-RKT/Horizon_app';
-const downloadUrl = 'https://github.com/$_repo/releases/latest/download/Horizon.apk';
+bool get supportsApkUpdates =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-/// "v1.10.0" > "1.9.2". Non-numeric parts count as 0.
+Future<String?> installedAppVersion() async {
+  try {
+    return await _appInfo.invokeMethod<String>('versionName');
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  }
+}
+
 bool isNewer(String latest, String current) {
-  List<int> parts(String v) =>
-      v.replaceFirst(RegExp(r'^v'), '').split('.').map((p) => int.tryParse(p) ?? 0).toList();
-  final a = parts(latest), b = parts(current);
-  for (var i = 0; i < 3; i++) {
-    final x = i < a.length ? a[i] : 0, y = i < b.length ? b[i] : 0;
-    if (x != y) return x > y;
+  final candidate = _stableVersion.firstMatch(latest);
+  final installed = _stableVersion.firstMatch(current);
+  if (candidate == null || installed == null) return false;
+  for (var part = 1; part <= 3; part++) {
+    final next = BigInt.parse(candidate[part] ?? '0');
+    final previous = BigInt.parse(installed[part] ?? '0');
+    if (next != previous) return next > previous;
   }
   return false;
 }
 
-Future<void> checkForUpdate(BuildContext context) async {
-  if (appVersion.isEmpty) return;
+class HorizonUpdate {
+  const HorizonUpdate(this.tag, this.downloadUri);
+
+  final String tag;
+  final Uri downloadUri;
+}
+
+/// Returns a newer stable release only after its universal APK is uploaded.
+Future<HorizonUpdate?> fetchHorizonUpdate(
+  http.Client client,
+  String installedVersion,
+) async {
   try {
-    final res = await http
-        .get(Uri.parse('https://api.github.com/repos/$_repo/releases/latest'))
+    final response = await client
+        .get(
+          Uri.https('api.github.com', '/repos/$_repository/releases/latest'),
+          headers: {'Accept': 'application/vnd.github+json'},
+        )
         .timeout(const Duration(seconds: 8));
-    if (res.statusCode != 200) return;
-    final latest = (jsonDecode(res.body) as Map<String, dynamic>)['tag_name'] as String? ?? '';
-    if (!isNewer(latest, appVersion) || !context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(seconds: 12),
-        content: Text('Horizon $latest is available (you have v$appVersion)'),
-        action: SnackBarAction(
-          label: 'Download',
-          onPressed: () => launchUrl(Uri.parse(downloadUrl), mode: LaunchMode.externalApplication),
-        ),
-      ),
+    if (response.statusCode != 200) return null;
+
+    final release = jsonDecode(response.body);
+    if (release is! Map<String, dynamic> ||
+        release['draft'] != false ||
+        release['prerelease'] != false) {
+      return null;
+    }
+    final tag = release['tag_name'];
+    final assets = release['assets'];
+    if (tag is! String || !isNewer(tag, installedVersion) || assets is! List) {
+      return null;
+    }
+
+    // Only open the versioned universal APK on Horizon's own GitHub repository.
+    final download = Uri.https(
+      'github.com',
+      '/$_repository/releases/download/$tag/$_apkName',
     );
-  } catch (_) {
-    // Offline or GitHub unreachable: try again next launch.
+    for (final asset in assets) {
+      if (asset is Map<String, dynamic> &&
+          asset['name'] == _apkName &&
+          asset['state'] == 'uploaded' &&
+          asset['browser_download_url'] == download.toString()) {
+        return HorizonUpdate(tag, download);
+      }
+    }
+  } on Exception {
+    // A temporary GitHub or network failure should never interrupt app use.
   }
+  return null;
 }
