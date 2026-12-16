@@ -2,6 +2,13 @@
 
 Inventory, procurement, progress reports, and equipment booking for the Horizon rocketry team. The Android app is built with Flutter. Supabase provides authentication, PostgreSQL, and private photo storage.
 
+## Download Horizon v2.0.0
+
+- [Universal APK](https://github.com/kavishraval8-RKT/Horizon_app/releases/download/v2.0.0/Horizon.apk) for most Android devices
+- [ARM64 APK](https://github.com/kavishraval8-RKT/Horizon_app/releases/download/v2.0.0/Horizon-arm64.apk) for 64-bit ARM devices
+
+Both APKs are signed. See the [v2.0.0 release notes](https://github.com/kavishraval8-RKT/Horizon_app/releases/tag/v2.0.0) for update and sign-in details.
+
 ## Run Horizon
 
 1. Create a Supabase Free project. In the SQL Editor, run the [Horizon schema migration](supabase/migrations/20261130000000_horizon.sql) against a fresh project.
